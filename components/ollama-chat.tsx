@@ -2,34 +2,30 @@
 
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
 import { ArrowUp, AudioLines, Command, Sparkles } from "lucide-react"
+import { streamReply, type ReplyProvider } from "@/lib/stream-reply"
 
 type Speaker = "deepseek" | "openai" | "mistral"
 type DebateTurn = { speaker: Speaker; round: number; content: string; final: boolean }
 type Debate = { prompt: string; turns: DebateTurn[]; error?: string }
-type DebateEvent =
-  | { type: "progress"; speaker: Speaker; round: number }
-  | { type: "turn"; turn: DebateTurn }
-  | { type: "error"; message: string }
-  | { type: "done" }
-
 const suggestions = [
   "Should voting be mandatory?",
   "Does social media strengthen democracy?",
   "How should governments balance security and freedom?",
 ]
-const lineBreak = String.fromCharCode(10)
-
 export default function OllamaChat() {
   const [debates, setDebates] = useState<Debate[]>([])
   const [draft, setDraft] = useState("")
   const [isLoading, setIsLoading] = useState(false)
-  const [progress, setProgress] = useState<{ speaker: Speaker; round: number } | null>(null)
+  const [progress, setProgress] = useState<{ speaker: Speaker; round: number; content: string } | null>(null)
   const [error, setError] = useState("")
   const scrollRef = useRef<HTMLDivElement>(null)
+  const abortRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" })
   }, [debates, isLoading, progress])
+
+  useEffect(() => () => abortRef.current?.abort(), [])
 
   async function startDebate(rawText: string) {
     const prompt = rawText.trim()
@@ -39,55 +35,48 @@ export default function OllamaChat() {
     setDebates((current) => [...current, { prompt, turns: [] }])
     setDraft("")
     setError("")
-    setProgress({ speaker: "deepseek", round: 1 })
+    const abortController = new AbortController()
+    abortRef.current = abortController
+    setProgress({ speaker: "deepseek", round: 1, content: "" })
     setIsLoading(true)
 
     try {
-      const response = await fetch("/api/debate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt }),
-      })
-      if (!response.ok) {
-        const data = await response.json()
-        throw new Error(data.error ?? "The debate could not be started.")
-      }
-      if (!response.body) throw new Error("The server did not return a debate stream.")
+      const transcript: DebateTurn[] = []
+      for (let round = 1; round <= 5; round += 1) {
+        for (const speaker of ["deepseek", "openai", "mistral"] as const) {
+          if (abortController.signal.aborted) return
+          setProgress({ speaker, round, content: "" })
 
-      const reader = response.body.getReader()
-      const decoder = new TextDecoder()
-      const separator = lineBreak + lineBreak
-      let buffer = ""
+          const transcriptText = transcript
+            .map((turn) => `${turn.speaker === "deepseek" ? "DeepSeek" : turn.speaker === "openai" ? "OpenAI historian" : "Mistral Irene Montero analyst"} (round ${turn.round}): ${turn.content}`)
+            .join("\n\n")
+          const debateInstructions = [
+            "You are taking part in a structured debate about the user's question or opinion.",
+            "The other debaters have different specialties. Engage with their actual points, not a caricature.",
+            "Use concise, civil arguments. Add a new reason or evidence-based consideration each turn, avoid repetition, acknowledge valid points, and do not invent facts or sources.",
+            `This is round ${round} of 5. You will speak exactly once in this round.`,
+            round === 5
+              ? "This is your fifth and final response. Summarize your considered position, the strongest point from the other debaters, and where you agree or disagree. Clearly label it FINAL CONCLUSION. Do not ask a question or invite another reply."
+              : "Respond to the latest points in the transcript and leave room for the other debaters to answer.",
+            `The user's question or opinion:\n${prompt}`,
+            transcriptText ? `Debate transcript so far:\n${transcriptText}` : "This is the opening round; state your position and main reasons.",
+          ].join("\n\n")
 
-      const handleBlock = (block: string) => {
-        const dataLine = block.split(lineBreak).find((line) => line.startsWith("data: "))
-        if (!dataLine) return
-        const event = JSON.parse(dataLine.slice(6)) as DebateEvent
-        if (event.type === "progress") {
-          setProgress({ speaker: event.speaker, round: event.round })
-        } else if (event.type === "turn") {
+          const provider: ReplyProvider = speaker === "deepseek" ? "ollama" : speaker
+          let content = ""
+          for await (const chunk of streamReply(provider, [{ role: "user", content: debateInstructions }], abortController.signal)) {
+            content += chunk
+            setProgress({ speaker, round, content })
+          }
+          if (!content.trim()) throw new Error(`${speaker} devolvió una respuesta vacía.`)
+
+          const turn: DebateTurn = { speaker, round, content: content.trim(), final: round === 5 }
+          transcript.push(turn)
           setDebates((current) => current.map((debate, index) =>
-            index === debateIndex ? { ...debate, turns: [...debate.turns, event.turn] } : debate,
+            index === debateIndex ? { ...debate, turns: [...debate.turns, turn] } : debate,
           ))
-        } else if (event.type === "error") {
-          setError(event.message)
-          setDebates((current) => current.map((debate, index) =>
-            index === debateIndex ? { ...debate, error: event.message } : debate,
-          ))
-        } else if (event.type === "done") {
-          setProgress(null)
         }
       }
-
-      while (true) {
-        const { value, done } = await reader.read()
-        buffer += decoder.decode(value, { stream: !done }).replaceAll(String.fromCharCode(13), "")
-        const blocks = buffer.split(separator)
-        buffer = blocks.pop() ?? ""
-        blocks.forEach(handleBlock)
-        if (done) break
-      }
-      if (buffer.trim()) handleBlock(buffer)
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "The debate could not be completed."
       setError(message)
@@ -95,6 +84,7 @@ export default function OllamaChat() {
         index === debateIndex ? { ...debate, error: message } : debate,
       ))
     } finally {
+      if (abortRef.current === abortController) abortRef.current = null
       setProgress(null)
       setIsLoading(false)
     }
@@ -171,7 +161,7 @@ export default function OllamaChat() {
                   {isLoading && debateIndex === currentDebateIndex && progress && (
                     <div className="message message-assistant debate-message debate-pending">
                       <span className="message-avatar"><Sparkles size={14} /></span>
-                      <p>{progress.speaker === "deepseek" ? "DeepSeek is thinking..." : progress.speaker === "openai" ? "OpenAI is thinking..." : "Mistral is thinking..."}</p>
+                      <p>{progress.content || (progress.speaker === "deepseek" ? "DeepSeek is thinking..." : progress.speaker === "openai" ? "OpenAI is thinking..." : "Mistral is thinking...")}</p>
                     </div>
                   )}
                   {debate.error && <p className="chat-error" role="alert">{debate.error}</p>}
