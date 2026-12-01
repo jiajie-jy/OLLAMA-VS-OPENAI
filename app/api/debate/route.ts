@@ -121,7 +121,7 @@ export async function POST(request: Request) {
                   .filter((part) => part.type === "output_text" && typeof part.text === "string")
                   .map((part) => part.text)
                   .join(" ")
-                  .trim()
+                  .trim() ?? ""
                 if (!content) throw new Error("OpenAI returned an empty response.")
               } else {
                 const response = await fetch("https://api.mistral.ai/v1/chat/completions", {
