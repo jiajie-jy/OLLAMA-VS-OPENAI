@@ -66,5 +66,16 @@ export default function BoopFace({
     else void face.play(expression)
   }, [active, expression, waiting])
 
-  return <div ref={hostRef} className="boopface-host" style={{ width: size, height: size }} aria-label={style.label} role="img" />
+  return (
+    <div className={`robot-figure robot-${model}${active ? " robot-active" : ""}`} style={{ "--robot-size": `${size}px` } as React.CSSProperties} aria-label={style.label} role="img">
+      <span className="robot-antenna" aria-hidden="true"><i /></span>
+      <span className="robot-ear robot-ear-left" aria-hidden="true" />
+      <span className="robot-ear robot-ear-right" aria-hidden="true" />
+      <div className="robot-head">
+        <div ref={hostRef} className="boopface-host" aria-hidden="true" />
+      </div>
+      <span className="robot-neck" aria-hidden="true" />
+      <div className="robot-body" aria-hidden="true"><span className="robot-chest-light" /><span className="robot-chest-dot" /></div>
+    </div>
+  )
 }
