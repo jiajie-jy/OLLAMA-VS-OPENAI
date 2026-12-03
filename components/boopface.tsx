@@ -21,13 +21,13 @@ export default function BoopFace({
   active,
   expression = "idle",
   waiting = false,
-  size = 68,
+  size = 68, faceOnly = false,
 }: {
   model: AvatarModel
   active: boolean
   expression?: BoopFaceState
   waiting?: boolean
-  size?: number
+  size?: number; faceOnly?: boolean
 }) {
   const hostRef = useRef<HTMLDivElement>(null)
   const faceRef = useRef<BoopFaceElement | null>(null)
@@ -67,7 +67,7 @@ export default function BoopFace({
   }, [active, expression, waiting])
 
   return (
-    <div className={`robot-figure robot-${model}${active ? " robot-active" : ""}`} style={{ "--robot-size": `${size}px` } as React.CSSProperties} aria-label={style.label} role="img">
+    <div className={`robot-figure robot-${model}${active ? " robot-active" : ""}${faceOnly ? " robot-face-only" : ""}`} style={{ "--robot-size": `${size}px` } as React.CSSProperties} aria-label={style.label} role="img">
       <span className="robot-antenna" aria-hidden="true"><i /></span>
       <span className="robot-ear robot-ear-left" aria-hidden="true" />
       <span className="robot-ear robot-ear-right" aria-hidden="true" />
