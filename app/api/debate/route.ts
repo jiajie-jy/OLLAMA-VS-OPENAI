@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { NextResponse } from "next/server"
 import { politicalAnalystPrompt } from "@/lib/political-persona"
 import { openAIHistorianPrompt } from "@/lib/openai-persona"
@@ -5,163 +6,146 @@ import { ireneMonteroAnalystPrompt } from "@/lib/mistral-persona"
 import { isBoopFaceState, PERSONALITIES, type DebatePersonality } from "@/lib/boopface-states"
 
 export const runtime = "nodejs"
+const ollamaUrl = (process.env.OLLAMA_BASE_URL ?? "http://127.0.0.1:11434").replace(/\/+$/, "")
+type Provider = "OpenAI" | "Mistral" | "DeepSeek (Ollama)"
+type Speaker = "openai" | "mistral"
+type ProfilePair = { openai: DebatePersonality; mistral: DebatePersonality }
+type RawTurn = { speaker: Speaker; profile_id: DebatePersonality; text: string; expression: string; round: number }
 
-const ollamaBaseUrl = (process.env.OLLAMA_BASE_URL ?? "http://127.0.0.1:11434").replace(/\/+$/, "")
-const ollamaModel = process.env.OLLAMA_MODEL ?? "deepseek-r1:8b"
-const openAIModel = process.env.OPENAI_MODEL ?? "gpt-6.2-astra"
-const mistralModel = process.env.MISTRAL_MODEL ?? "mistral-small-latest"
-const lineBreak = String.fromCharCode(10)
-
-type Speaker = "deepseek" | "openai" | "mistral"
-type DebateTurn = {
-  modelo: Speaker
-  personalidad: DebatePersonality
-  texto: string
-  expresion: string
-  round: number
-  final: boolean
+class IntegrationError extends Error {
+  constructor(readonly provider: Provider, readonly stage: string, readonly status: number, message: string) { super(message) }
 }
-
-function parseModelTurn(raw: string): { texto: string; expresion: string } {
-  const trimmed = raw.trim()
-  const cleaned = trimmed.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "")
+function errorResponse(error: IntegrationError, requestId: string, partial?: { question: string; turns: RawTurn[] }) {
+  console.error("[debate]", JSON.stringify({ requestId, event: "failure", provider: error.provider, stage: error.stage, status: error.status }))
+  return NextResponse.json({ error: { provider: error.provider, stage: error.stage, message: error.message, request_id: requestId }, ...(partial?.turns.length ? { partial_result: partial } : {}) }, { status: error.status })
+}
+function parseObject(raw: string, provider: Provider, stage: string) {
   try {
-    const parsed: unknown = JSON.parse(cleaned)
-    if (!parsed || typeof parsed !== "object") return { texto: trimmed, expresion: "idle" }
-    const record = parsed as { texto?: unknown; expresion?: unknown }
-    const texto = typeof record.texto === "string" && record.texto.trim() ? record.texto.trim() : trimmed
-    return { texto, expresion: isBoopFaceState(record.expresion) ? record.expresion : "idle" }
+    return JSON.parse(raw.trim().replace(/^\x60{3}(?:json)?\s*/i, "").replace(/\s*\x60{3}$/, "")) as Record<string, unknown>
   } catch {
-    return { texto: trimmed, expresion: "idle" }
+    if (stage.startsWith("turn_")) return { texto: raw.trim(), expresion: "think" }
+    throw new IntegrationError(provider, stage + ".parse", 502, provider + " devolvio una respuesta JSON no valida.")
   }
 }
-
-function getTextOutput(result: any): string {
-  const output = result?.output as Array<{ content?: Array<{ type?: string; text?: string }> }> | undefined
-  return output?.flatMap((item) => item.content ?? [])
-    .filter((part) => part.type === "output_text" && typeof part.text === "string")
-    .map((part) => part.text)
-    .join("\n").trim() ?? ""
+function outputText(result: any): string {
+  return result?.output?.flatMap((x: any) => x.content ?? []).filter((x: any) => x.type === "output_text").map((x: any) => x.text).join("\n").trim() ?? ""
 }
-
-function getOpenAIKey() {
-  return process.env.OPENAI_API_KEY ?? process.env.openai_api_key
+function list(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map(x => x.trim()) : []
 }
-
+function flattenText(value: unknown): string { return typeof value === "string" ? value.trim() : typeof value === "number" || typeof value === "boolean" ? String(value) : Array.isArray(value) ? value.map(flattenText).filter(Boolean).join("; ") : value && typeof value === "object" ? Object.entries(value).map(([key, item]) => { const text = flattenText(item); return text ? key.replaceAll("_", " ") + ": " + text : "" }).filter(Boolean).join("\n") : "" }
+function providerBase(speaker: "openai" | "mistral" | "deepseek") {
+  return speaker === "openai" ? (process.env.OPENAI_SYSTEM_PROMPT?.trim() || openAIHistorianPrompt)
+    : speaker === "mistral" ? (process.env.MISTRAL_SYSTEM_PROMPT?.trim() || ireneMonteroAnalystPrompt)
+      : (process.env.OLLAMA_SYSTEM_PROMPT?.trim() || politicalAnalystPrompt)
+}
+async function requestModel(args: {
+  requestId: string; speaker: "openai" | "mistral" | "deepseek"; stage: string;
+  system: string; prompt: string; requestSignal: AbortSignal;
+}): Promise<string> {
+  const { requestId, speaker, stage, system, prompt, requestSignal } = args
+  const provider: Provider = speaker === "openai" ? "OpenAI" : speaker === "mistral" ? "Mistral" : "DeepSeek (Ollama)"
+  const started = Date.now()
+  console.info("[debate]", JSON.stringify({ requestId, event: "call_start", provider, stage }))
+  const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(90000)])
+  try {
+    let response: Response
+    if (speaker === "openai") {
+      const key = process.env.OPENAI_API_KEY ?? process.env.openai_api_key
+      if (!key?.trim()) throw new IntegrationError(provider, "configuration", 503, "Falta OPENAI_API_KEY en el entorno del servidor.")
+      response = await fetch("https://api.openai.com/v1/responses", {
+        method: "POST", headers: { Authorization: "Bearer " + key.trim(), "Content-Type": "application/json" },
+        body: JSON.stringify({ model: process.env.OPENAI_MODEL ?? "gpt-6.2-astra", instructions: system, input: prompt, text: { format: { type: "json_object" } }, max_output_tokens: 700, store: false }),
+        cache: "no-store", signal,
+      })
+    } else if (speaker === "mistral") {
+      const key = process.env.MISTRAL_API_KEY
+      if (!key?.trim()) throw new IntegrationError(provider, "configuration", 503, "Falta MISTRAL_API_KEY en el entorno del servidor.")
+      response = await fetch("https://api.mistral.ai/v1/chat/completions", {
+        method: "POST", headers: { Authorization: "Bearer " + key.trim(), "Content-Type": "application/json" },
+        body: JSON.stringify({ model: process.env.MISTRAL_MODEL ?? "mistral-small-latest", messages: [{ role: "system", content: system }, { role: "user", content: prompt }], response_format: { type: "json_object" }, max_tokens: 700 }),
+        cache: "no-store", signal,
+      })
+    } else {
+      response = await fetch(ollamaUrl + "/api/chat", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: process.env.OLLAMA_MODEL ?? "deepseek-r1:8b", messages: [{ role: "system", content: system }, { role: "user", content: prompt }], format: "json", stream: false, think: false, options: { num_predict: 1200 } }),
+        cache: "no-store", signal,
+      })
+    }
+    const data = await response.json().catch(() => null)
+    if (!response.ok) throw new IntegrationError(provider, stage, 502, provider + " respondio con estado " + response.status + ".")
+    const raw = speaker === "openai" ? outputText(data) : speaker === "mistral" ? data?.choices?.[0]?.message?.content : data?.message?.content
+    if (typeof raw !== "string" || !raw.trim()) throw new IntegrationError(provider, stage + ".empty", 502, provider + " devolvio una respuesta vacia.")
+    console.info("[debate]", JSON.stringify({ requestId, event: "call_success", provider, stage, duration_ms: Date.now() - started }))
+    return raw
+  } catch (error) {
+    if (error instanceof IntegrationError) throw error
+    if (requestSignal.aborted) throw error
+    const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
+    throw new IntegrationError(provider, timedOut ? stage + ".timeout" : stage + ".connection", timedOut ? 504 : 502,
+      timedOut ? provider + " agoto el tiempo de espera." : provider + " no esta disponible o no se pudo establecer conexion.")
+  }
+}
 export async function POST(request: Request) {
+  const requestId = randomUUID()
   let body: unknown
+  try { body = await request.json() } catch {
+    return NextResponse.json({ error: { provider: "server", stage: "validation.json", message: "El cuerpo debe ser JSON valido.", request_id: requestId } }, { status: 400 })
+  }
+  const input = body && typeof body === "object" ? body as { prompt?: unknown; personalities?: unknown } : {}
+  const question = typeof input.prompt === "string" ? input.prompt.trim() : ""
+  if (!question) return NextResponse.json({ error: { provider: "server", stage: "validation.prompt", message: "Escribe una pregunta para iniciar el debate.", request_id: requestId } }, { status: 400 })
+  if (question.length > 5000) return NextResponse.json({ error: { provider: "server", stage: "validation.prompt", message: "La pregunta supera los 5000 caracteres.", request_id: requestId } }, { status: 400 })
+  const raw = input.personalities && typeof input.personalities === "object" ? input.personalities as Record<string, unknown> : {}
+  if (typeof raw.openai !== "string" || !Object.hasOwn(PERSONALITIES, raw.openai) || typeof raw.mistral !== "string" || !Object.hasOwn(PERSONALITIES, raw.mistral)) {
+    return NextResponse.json({ error: { provider: "server", stage: "validation.personalities", message: "Selecciona un perfil valido para OpenAI y Mistral.", request_id: requestId } }, { status: 400 })
+  }
+  const profiles: ProfilePair = { openai: raw.openai as DebatePersonality, mistral: raw.mistral as DebatePersonality }
+  if (!(process.env.OPENAI_API_KEY ?? process.env.openai_api_key)?.trim() || !process.env.MISTRAL_API_KEY?.trim()) {
+    return NextResponse.json({ error: { provider: "server", stage: "configuration", message: "Falta configurar OPENAI_API_KEY o MISTRAL_API_KEY en el entorno del servidor.", request_id: requestId } }, { status: 503 })
+  }
+  console.info("[debate]", JSON.stringify({ requestId, event: "debate_start", profiles }))
+  const turns: RawTurn[] = []
   try {
-    body = await request.json()
-  } catch {
-    return NextResponse.json({ error: "El cuerpo debe ser JSON válido." }, { status: 400 })
+    for (let round = 1; round <= 4; round++) {
+      const speaker: Speaker = round % 2 === 1 ? "openai" : "mistral"
+      const profileId = profiles[speaker]
+      const profile = PERSONALITIES[profileId]
+      const transcript = turns.map(t => t.speaker + " (" + PERSONALITIES[t.profile_id].label + "): " + t.text).join("\n\n")
+      const instructions = [
+        "Pregunta: " + question,
+        "Eres " + (speaker === "openai" ? "OpenAI" : "Mistral") + ", participante en el turno " + round + " de 4.",
+        "Aplica el perfil " + profile.label + ": " + profile.instruction,
+        "Responde a los argumentos anteriores, aporta razones nuevas, reconoce puntos validos y no inventes fuentes.",
+        transcript ? "Debate hasta ahora:\n" + transcript : "Abre el debate exponiendo tu postura y razones principales.",
+        "Devuelve JSON con texto como cadena y expresion.",
+      ].join("\n\n")
+      const system = providerBase(speaker) + "\n\nPerfil elegido: " + profile.label + ". " + profile.instruction + "\n\nResponde en el idioma de la pregunta. Devuelve solo JSON valido."
+      const rawTurn = parseObject(await requestModel({ requestId, speaker, stage: "turn_" + round, system, prompt: instructions, requestSignal: request.signal }), speaker === "openai" ? "OpenAI" : "Mistral", "turn_" + round)
+      const turnText = flattenText(rawTurn.texto ?? rawTurn); if (!turnText) throw new IntegrationError(speaker === "openai" ? "OpenAI" : "Mistral", "turn_" + round + ".parse", 502, "El proveedor no devolvio el texto del turno.")
+      turns.push({ speaker, profile_id: profileId, text: turnText, expression: isBoopFaceState(rawTurn.expresion) ? rawTurn.expresion : "think", round })
+    }
+    const transcript = turns.map(t => t.speaker + " (" + PERSONALITIES[t.profile_id].label + "): " + t.text).join("\n\n")
+    const synthesisRaw = parseObject(await requestModel({
+      requestId, speaker: "deepseek", stage: "synthesis", requestSignal: request.signal,
+      system: providerBase("deepseek") + "\n\nEres la moderadora neutral. Devuelve unicamente JSON valido.",
+      prompt: [
+        "Pregunta: " + question,
+        "Sintetiza las cuatro intervenciones sin tomar partido.",
+        "Transcripcion completa:\n" + transcript,
+        'Devuelve JSON con "texto" (resumen), "acuerdos" (lista), "desacuerdos" (lista), "pregunta_abierta" (una cuestion concreta pendiente) y "expresion". No inventes atribuciones ni acuerdos.',
+      ].join("\n\n"),
+    }), "DeepSeek (Ollama)", "synthesis")
+    if (typeof synthesisRaw.texto !== "string" || !synthesisRaw.texto.trim() || typeof synthesisRaw.pregunta_abierta !== "string") {
+      throw new IntegrationError("DeepSeek (Ollama)", "synthesis.parse", 502, "DeepSeek no devolvio la sintesis estructurada requerida.")
+    }
+    const synthesis = { speaker: "deepseek", text: synthesisRaw.texto.trim(), agreements: list(synthesisRaw.acuerdos), disagreements: list(synthesisRaw.desacuerdos), open_question: synthesisRaw.pregunta_abierta.trim() }
+    console.info("[debate]", JSON.stringify({ requestId, event: "debate_complete", turn_count: turns.length, synthesis: true }))
+    return NextResponse.json({ request_id: requestId, question, turns, synthesis })
+  } catch (error) {
+    if (error instanceof IntegrationError) return errorResponse(error, requestId, { question, turns })
+    console.error("[debate]", JSON.stringify({ requestId, event: "failure", provider: "server", stage: "unexpected" }))
+    return NextResponse.json({ error: { provider: "server", stage: "unexpected", message: "Fallo inesperado al coordinar el debate.", request_id: requestId } }, { status: 500 })
   }
-  const input = body && typeof body === "object" ? body as { prompt?: unknown; personality?: unknown } : {}
-  const prompt = typeof input.prompt === "string" ? input.prompt.trim() : ""
-  if (!prompt) return NextResponse.json({ error: "Escribe una pregunta para iniciar el debate." }, { status: 400 })
-  if (prompt.length > 5000) return NextResponse.json({ error: "La pregunta no puede superar los 5000 caracteres." }, { status: 400 })
-  const personality = input.personality
-  if (typeof personality !== "string" || !Object.hasOwn(PERSONALITIES, personality)) {
-    return NextResponse.json({ error: "Selecciona una personalidad válida." }, { status: 400 })
-  }
-
-  const apiKey = getOpenAIKey()?.trim()
-  const mistralApiKey = process.env.MISTRAL_API_KEY?.trim()
-  if (!apiKey || !mistralApiKey) {
-    const missing = [!apiKey && "OPENAI_API_KEY", !mistralApiKey && "MISTRAL_API_KEY"].filter(Boolean).join(" y ")
-    return NextResponse.json({ error: `Falta ${missing} en next-app/.env.local.` }, { status: 503 })
-  }
-
-  const selectedPersonality = personality as DebatePersonality
-  const personalityPrompt = PERSONALITIES[selectedPersonality].instruction
-  const encoder = new TextEncoder()
-  let cancelled = false
-  const abortController = new AbortController()
-  request.signal.addEventListener("abort", () => abortController.abort(), { once: true })
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      const send = (event: Record<string, unknown>) => {
-        if (!cancelled) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}${lineBreak}${lineBreak}`))
-      }
-      const transcript: DebateTurn[] = []
-      const run = async () => {
-        try {
-          for (let round = 1; round <= 5; round += 1) {
-            for (const speaker of ["deepseek", "openai", "mistral"] as const) {
-              if (abortController.signal.aborted) return
-              send({ type: "progress", speaker, round })
-              const final = round === 5
-              const transcriptText = transcript
-                .map((turn) => `${turn.modelo} (${PERSONALITIES[turn.personalidad].label}, ronda ${turn.round}): ${turn.texto}`)
-                .join(`${lineBreak}${lineBreak}`)
-              const debateInstructions = [
-                "Participas en un debate estructurado sobre la pregunta del usuario.",
-                "Responde en el idioma de la pregunta. Sé civil, conciso, aporta razones nuevas y responde a los argumentos reales del diálogo. No inventes datos, citas ni fuentes.",
-                `Tu personalidad seleccionada es ${PERSONALITIES[selectedPersonality].label}: ${personalityPrompt}`,
-                speaker === "deepseek" ? "Además de participar como analista política, eres la MODERADORA: encuadra el debate con imparcialidad, señala acuerdos y desacuerdos emergentes y ayuda a mantener la conversación centrada." : "",
-                `Esta es la ronda ${round} de 5. Hablas una vez en esta ronda.`,
-                final ? "Es tu intervención final: sintetiza tu postura, el argumento más sólido de los demás y dónde coincides o discrepas. Incluye la etiqueta FINAL CONCLUSION en el texto." : "Contesta los puntos más recientes y deja espacio a los demás.",
-                `Pregunta original:${lineBreak}${prompt}`,
-                transcriptText ? `Intervenciones anteriores:${lineBreak}${transcriptText}` : "Abre el debate exponiendo tu posición y razones principales.",
-                `Devuelve únicamente un objeto JSON válido con este formato: {"texto":"tu intervención","expresion":"estado"}. La expresión debe ser exactamente uno de estos 28 valores: idle, bored, waiting-spin, waiting-wrap, waiting-wave, input, affirm, success, failure, wary, inspect, observe, think, ponder, bow, angry, refuse, shake, surprise, love, wink, smug, bounce, smug-bounce, dizzy, random, sleep, wake. Elige la expresión que mejor refleje el tono de ESTA intervención y su reacción a los argumentos previos. Usa wary para dudas, affirm al reconocer evidencia convincente, think o ponder al analizar, y evita repetir por sistema la misma emoción.`,
-              ].filter(Boolean).join(`${lineBreak}${lineBreak}`)
-              const signal = AbortSignal.any([abortController.signal, AbortSignal.timeout(180_000)])
-              const systemBase = speaker === "deepseek"
-                ? process.env.OLLAMA_SYSTEM_PROMPT?.trim() || politicalAnalystPrompt
-                : speaker === "openai"
-                  ? process.env.OPENAI_SYSTEM_PROMPT?.trim() || openAIHistorianPrompt
-                  : process.env.MISTRAL_SYSTEM_PROMPT?.trim() || ireneMonteroAnalystPrompt
-              const system = `${systemBase}${lineBreak}${lineBreak}Personalidad de este debate: ${personalityPrompt}${lineBreak}${lineBreak}Devuelve solo JSON con las claves texto y expresion. La expresión debe pertenecer al catálogo indicado por el usuario.`
-              let raw: string
-              if (speaker === "deepseek") {
-                const response = await fetch(`${ollamaBaseUrl}/api/chat`, {
-                  method: "POST", headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ model: ollamaModel, messages: [{ role: "system", content: system }, { role: "user", content: debateInstructions }], format: "json", stream: false, think: false, options: { num_predict: 800 } }),
-                  cache: "no-store", signal,
-                })
-                const result = await response.json().catch(() => null)
-                if (!response.ok) throw new Error(result?.error ?? `Ollama respondió con estado ${response.status}.`)
-                raw = result?.message?.content
-              } else if (speaker === "openai") {
-                const response = await fetch("https://api.openai.com/v1/responses", {
-                  method: "POST", headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-                  body: JSON.stringify({ model: openAIModel, instructions: system, input: debateInstructions, text: { format: { type: "json_object" } }, max_output_tokens: 500, store: false }),
-                  cache: "no-store", signal,
-                })
-                const result = await response.json().catch(() => null)
-                if (!response.ok) throw new Error(result?.error?.message ?? `OpenAI respondió con estado ${response.status}.`)
-                raw = getTextOutput(result)
-              } else {
-                const response = await fetch("https://api.mistral.ai/v1/chat/completions", {
-                  method: "POST", headers: { Authorization: `Bearer ${mistralApiKey}`, "Content-Type": "application/json" },
-                  body: JSON.stringify({ model: mistralModel, messages: [{ role: "system", content: system }, { role: "user", content: debateInstructions }], response_format: { type: "json_object" }, max_tokens: 500 }),
-                  cache: "no-store", signal,
-                })
-                const result = await response.json().catch(() => null)
-                if (!response.ok) throw new Error(result?.message ?? result?.detail ?? `Mistral respondió con estado ${response.status}.`)
-                raw = result?.choices?.[0]?.message?.content
-              }
-              if (typeof raw !== "string" || !raw.trim()) throw new Error(`${speaker} devolvió una respuesta vacía.`)
-              const parsed = parseModelTurn(raw)
-              const turn: DebateTurn = { modelo: speaker, personalidad: selectedPersonality, ...parsed, round, final }
-              transcript.push(turn)
-              send({ type: "turn", turn })
-            }
-          }
-          send({ type: "done" })
-        } catch (error) {
-          if (!abortController.signal.aborted) send({ type: "error", message: error instanceof Error ? error.message : "No se pudo completar el debate." })
-          send({ type: "done" })
-        } finally {
-          if (!cancelled) controller.close()
-        }
-      }
-      void run()
-    },
-    cancel() {
-      cancelled = true
-      abortController.abort()
-    },
-  })
-
-  return new Response(stream, { headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive", "X-Accel-Buffering": "no" } })
 }
