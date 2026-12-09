@@ -13,12 +13,12 @@ const names:Record<Speaker,string>={deepseek:"DeepSeek",openai:"OpenAI",mistral:
 const defaults:Pair={openai:"analitica",mistral:"esceptica"}
 const suggestions=["¿Debería ser obligatorio votar?","¿Las redes sociales fortalecen la democracia?","¿Cómo equilibrar seguridad y libertad?"]
 export default function OllamaChat(){
- const [debates,setDebates]=useState<Debate[]>([]),[draft,setDraft]=useState(""),[personalities,setPersonalities]=useState<Pair>(defaults),[filter,setFilter]=useState<"all"|Speaker>("all"),[loading,setLoading]=useState(false),[progress,setProgress]=useState<{speaker:Speaker;round:number}|null>(null),[active,setActive]=useState(""),[theme,setTheme]=useState<"dark"|"light">("dark")
+ const [debates,setDebates]=useState<Debate[]>([]),[draft,setDraft]=useState(""),[personalities,setPersonalities]=useState<Pair>(defaults),[filter,setFilter]=useState<"all"|Speaker>("all"),[loading,setLoading]=useState(false),[progress,setProgress]=useState<{speaker:Speaker;round:number}|null>(null),[active,setActive]=useState(""),[theme,setTheme]=useState<"dark"|"light">("light")
  const scroll=useRef<HTMLDivElement>(null),abort=useRef<AbortController|null>(null)
  const turns=useMemo<Entry[]>(()=>debates.flatMap((d,di)=>d.turns.map((turn,ti)=>({key:di+":"+ti,turn}))),[debates])
  const visible=useMemo(()=>filter==="all"?turns:turns.filter(x=>x.turn.modelo===filter),[turns,filter])
  const index=visible.findIndex(x=>x.key===active),activeTurn=turns.find(x=>x.key===active)?.turn??null,activeSpeaker=progress?.speaker??activeTurn?.modelo??null
- useEffect(()=>{const saved=localStorage.getItem("morrow-theme");if(saved==="light"||saved==="dark")setTheme(saved)},[]);useEffect(()=>{localStorage.setItem("morrow-theme",theme)},[theme]);useEffect(()=>{if(!progress)scroll.current?.querySelector<HTMLElement>("[data-active=true]")?.scrollIntoView({block:"nearest",behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"})},[active,progress])
+ useEffect(()=>{const saved=localStorage.getItem("morrow-theme-v2");if(saved==="light"||saved==="dark")setTheme(saved)},[]);useEffect(()=>{localStorage.setItem("morrow-theme-v2",theme)},[theme]);useEffect(()=>{if(!progress)scroll.current?.querySelector<HTMLElement>("[data-active=true]")?.scrollIntoView({block:"nearest",behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"})},[active,progress])
  useEffect(()=>()=>abort.current?.abort(),[])
  async function start(raw:string,pair:Pair=personalities,retry?:number){
   const prompt=raw.trim();if(!prompt||loading)return;const di=retry??debates.length
