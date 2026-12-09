@@ -19,11 +19,45 @@ function errorResponse(error: IntegrationError, requestId: string, partial?: { q
   console.error("[debate]", JSON.stringify({ requestId, event: "failure", provider: error.provider, stage: error.stage, status: error.status }))
   return NextResponse.json({ error: { provider: error.provider, stage: error.stage, message: error.message, request_id: requestId }, ...(partial?.turns.length ? { partial_result: partial } : {}) }, { status: error.status })
 }
+function cleanModelText(value: string): string {
+  return value
+    .replace(/\\([*_`])/g, "$1")
+    .replace(/\*\*/g, "")
+    .replace(/&#x20;|&#32;|&nbsp;/gi, " ")
+    .replace(/\u00a0/g, " ")
+    .trim()
+}
+function extractModelText(raw: string): string {
+  const field = /"texto"\s*:\s*"/.exec(raw)
+  if (!field || field.index === undefined) return cleanModelText(raw)
+  const start = field.index + field[0].length
+  let value = ""
+  for (let i = start; i < raw.length; i++) {
+    const char = raw[i]
+    if (char === "\\") {
+      const next = raw[++i]
+      if (next === undefined) break
+      if (next === "n") value += "\n"
+      else if (next === "r") value += "\r"
+      else if (next === "t") value += "\t"
+      else if (next === "b") value += "\b"
+      else if (next === "f") value += "\f"
+      else if (next === "u" && /^[0-9a-f]{4}$/i.test(raw.slice(i + 1, i + 5))) {
+        value += String.fromCharCode(parseInt(raw.slice(i + 1, i + 5), 16))
+        i += 4
+      } else value += next
+      continue
+    }
+    if (char === '"' && /^\s*(?:,|})/.test(raw.slice(i + 1))) break
+    value += char
+  }
+  return cleanModelText(value)
+}
 function parseObject(raw: string, provider: Provider, stage: string) {
   try {
     return JSON.parse(raw.trim().replace(/^\x60{3}(?:json)?\s*/i, "").replace(/\s*\x60{3}$/, "")) as Record<string, unknown>
   } catch {
-    if (stage.startsWith("turn_")) return { texto: raw.trim(), expresion: "think" }
+    if (stage.startsWith("turn_")) return { texto: extractModelText(raw), expresion: "think" }
     throw new IntegrationError(provider, stage + ".parse", 502, provider + " devolvio una respuesta JSON no valida.")
   }
 }
@@ -31,9 +65,9 @@ function outputText(result: any): string {
   return result?.output?.flatMap((x: any) => x.content ?? []).filter((x: any) => x.type === "output_text").map((x: any) => x.text).join("\n").trim() ?? ""
 }
 function list(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map(x => x.trim()) : []
+  return Array.isArray(value) ? value.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map(x => cleanModelText(x)) : []
 }
-function flattenText(value: unknown): string { return typeof value === "string" ? value.trim() : typeof value === "number" || typeof value === "boolean" ? String(value) : Array.isArray(value) ? value.map(flattenText).filter(Boolean).join("; ") : value && typeof value === "object" ? Object.entries(value).map(([key, item]) => { const text = flattenText(item); return text ? key.replaceAll("_", " ") + ": " + text : "" }).filter(Boolean).join("\n") : "" }
+function flattenText(value: unknown): string { return typeof value === "string" ? cleanModelText(value) : typeof value === "number" || typeof value === "boolean" ? String(value) : Array.isArray(value) ? value.map(flattenText).filter(Boolean).join("; ") : value && typeof value === "object" ? Object.entries(value).map(([key, item]) => { const text = flattenText(item); return text ? key.replaceAll("_", " ") + ": " + text : "" }).filter(Boolean).join("\n") : "" }
 function providerBase(speaker: "openai" | "mistral" | "deepseek") {
   return speaker === "openai" ? (process.env.OPENAI_SYSTEM_PROMPT?.trim() || openAIHistorianPrompt)
     : speaker === "mistral" ? (process.env.MISTRAL_SYSTEM_PROMPT?.trim() || ireneMonteroAnalystPrompt)
@@ -140,7 +174,7 @@ export async function POST(request: Request) {
     if (typeof synthesisRaw.texto !== "string" || !synthesisRaw.texto.trim() || typeof synthesisRaw.pregunta_abierta !== "string") {
       throw new IntegrationError("DeepSeek (Ollama)", "synthesis.parse", 502, "DeepSeek no devolvio la sintesis estructurada requerida.")
     }
-    const synthesis = { speaker: "deepseek", text: synthesisRaw.texto.trim(), agreements: list(synthesisRaw.acuerdos), disagreements: list(synthesisRaw.desacuerdos), open_question: synthesisRaw.pregunta_abierta.trim() }
+    const synthesis = { speaker: "deepseek", text: cleanModelText(synthesisRaw.texto), agreements: list(synthesisRaw.acuerdos), disagreements: list(synthesisRaw.desacuerdos), open_question: cleanModelText(synthesisRaw.pregunta_abierta) }
     console.info("[debate]", JSON.stringify({ requestId, event: "debate_complete", turn_count: turns.length, synthesis: true }))
     return NextResponse.json({ request_id: requestId, question, turns, synthesis })
   } catch (error) {
