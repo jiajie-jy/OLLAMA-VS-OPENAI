@@ -923,3 +923,6 @@ body{background:var(--tech-bg);color:var(--tech-text)}
 .chat-stage[data-theme="light"] *::-webkit-scrollbar-track{background:#f0f3f8}
 .chat-stage[data-theme="light"]::-webkit-scrollbar-thumb,
 .chat-stage[data-theme="light"] *::-webkit-scrollbar-thumb{border:3px solid #f0f3f8;border-radius:999px;background:#c5cfdf}
+
+/* Give the desktop chat a little more room. */
+@media(min-width:701px){.chat-card{max-width:1100px}}
