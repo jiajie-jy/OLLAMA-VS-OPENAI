@@ -894,3 +894,32 @@ body{background:var(--tech-bg);color:var(--tech-text)}
 .brand-title{font-size:13px;font-weight:800;letter-spacing:.13em}
 .brand-mark{position:relative;overflow:hidden}.brand-mark .robot-figure{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) scale(.34);transform-origin:center center;filter:none}
 .brand-mark{width:36px;height:36px;border-radius:12px}.brand-mark .robot-face-only{position:absolute!important;left:50%;top:50%;width:32px!important;height:32px!important;flex:0 0 32px!important;transform:translate(-50%,-50%)!important;filter:none!important}.brand-mark .robot-face-only .robot-antenna,.brand-mark .robot-face-only .robot-ear,.brand-mark .robot-face-only .robot-neck,.brand-mark .robot-face-only .robot-body{display:none}.brand-mark .robot-face-only .robot-head{width:32px;height:32px;border:0;border-radius:50%;background:transparent;box-shadow:none}.brand-mark .robot-face-only .robot-head::before{display:none}.brand-mark .robot-face-only .boopface-host{width:32px!important;height:32px!important;border:0;border-radius:50%;background:transparent;overflow:visible}.brand-mark .robot-face-only .boopface-host boop-face{width:32px!important;height:32px!important;display:block}
+
+/* Theme-aware conversation scrollbar */
+.chat-stage[data-theme="dark"]{color-scheme:dark}
+.chat-stage[data-theme="dark"] .conversation-active{scrollbar-color:#50617c #111a2b}
+.chat-stage[data-theme="dark"] .conversation-active::-webkit-scrollbar{width:10px}
+.chat-stage[data-theme="dark"] .conversation-active::-webkit-scrollbar-track{background:#111a2b;border-radius:999px}
+.chat-stage[data-theme="dark"] .conversation-active::-webkit-scrollbar-thumb{border:3px solid #111a2b;border-radius:999px;background:#50617c}
+.chat-stage[data-theme="light"]{color-scheme:light}
+.chat-stage[data-theme="light"] .conversation-active::-webkit-scrollbar{width:10px}
+.chat-stage[data-theme="light"] .conversation-active::-webkit-scrollbar-track{background:#f0f3f8;border-radius:999px}
+.chat-stage[data-theme="light"] .conversation-active::-webkit-scrollbar-thumb{border:3px solid #f0f3f8;border-radius:999px;background:#c5cfdf}
+
+/* Match every page and card scrollbar to the active chat theme. */
+.chat-stage[data-theme="dark"],
+.chat-stage[data-theme="dark"] *{scrollbar-color:#50617c #111a2b}
+.chat-stage[data-theme="dark"]::-webkit-scrollbar,
+.chat-stage[data-theme="dark"] *::-webkit-scrollbar{width:10px;height:10px}
+.chat-stage[data-theme="dark"]::-webkit-scrollbar-track,
+.chat-stage[data-theme="dark"] *::-webkit-scrollbar-track{background:#111a2b}
+.chat-stage[data-theme="dark"]::-webkit-scrollbar-thumb,
+.chat-stage[data-theme="dark"] *::-webkit-scrollbar-thumb{border:3px solid #111a2b;border-radius:999px;background:#50617c}
+.chat-stage[data-theme="light"],
+.chat-stage[data-theme="light"] *{scrollbar-color:#c5cfdf #f0f3f8}
+.chat-stage[data-theme="light"]::-webkit-scrollbar,
+.chat-stage[data-theme="light"] *::-webkit-scrollbar{width:10px;height:10px}
+.chat-stage[data-theme="light"]::-webkit-scrollbar-track,
+.chat-stage[data-theme="light"] *::-webkit-scrollbar-track{background:#f0f3f8}
+.chat-stage[data-theme="light"]::-webkit-scrollbar-thumb,
+.chat-stage[data-theme="light"] *::-webkit-scrollbar-thumb{border:3px solid #f0f3f8;border-radius:999px;background:#c5cfdf}
